@@ -236,12 +236,43 @@ def test_user_hkl_validation_and_resolution(main_window, synthetic_nexus):
     assert mw._sim_orient_hint.isHidden()
     assert mw.viewer.simulation_pattern().hkl == (0, 0, 2)
 
-    # Direction-equivalent spellings resolve, with a non-error note.
+    # Direction-equivalent spellings resolve, without a note.
     _type_user_hkl(mw, "2 2 2")
     assert mw.viewer.simulation_pattern().hkl == (1, 1, 1)
-    assert "equivalent" in mw._sim_orient_hint.text()
+    assert mw._sim_orient_hint.isHidden()
     _type_user_hkl(mw, "0 0 -1")
     assert mw.viewer.simulation_pattern().hkl == (0, 0, 2)
+
+
+def test_user_hkl_not_precomputed_is_simulated(main_window, synthetic_nexus):
+    """With a cache that can simulate, a typed orientation missing from
+    the precomputed set is drawn as typed; a failure shows in the hint."""
+
+    class _Cache(SimpleNamespace):
+        def _create_all_possible_patterns(self):
+            hkl = self.pattern_3d.orientations[0][0].tolist()
+            if hkl == [1.0, 2.0, 3.0]:
+                raise ValueError("nothing in range")
+            return [[np.array([[0.6, 0.4]])]], [[np.array([5.0])]], None, None
+
+    cache = _Cache(**vars(_fake_cifpattern()))
+    cache.pattern_3d.q_3d = ["q0", "q1"]
+    cache.pattern_3d.rec = np.stack([np.eye(3), np.eye(3)])
+    cache.pattern_3d.intensities = ["i0", "i1"]
+
+    mw = main_window
+    _open(mw, synthetic_nexus)
+    mw.pipeline_panel.set_cif_pattern(cache, None)
+    mw._sim_master_check.setChecked(True)
+
+    _type_user_hkl(mw, "0 1 0")
+    assert mw.viewer.simulation_pattern().hkl == (0, 1, 0)
+    assert mw._sim_orient_hint.isHidden()
+
+    _type_user_hkl(mw, "1 2 3")
+    assert mw.viewer.simulation_pattern() is None
+    assert "nothing in range" in mw._sim_orient_hint.text()
+    assert mw._sim_orient_hint.property("status") == "error"
 
 
 def test_matched_mode_without_match_shows_hint(main_window, synthetic_nexus):

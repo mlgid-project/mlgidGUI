@@ -16,11 +16,21 @@ The input object is duck-typed — only these attributes are read:
 * ``all_patterns_q1d`` / ``all_patterns_int1d`` — per-CIF powder ring
   ``|q|`` positions + intensities.
 
-Everything here reads PRECOMPUTED arrays only. Never simulate on
-demand via ``pygidsim.GIWAXS.giwaxs_2d`` — its signature diverges
-across installed pygidsim versions (``q_range=`` vs ``q_xy_range=`` /
-``q_z_range=``), so an on-demand call would work in one environment
-and TypeError in the next.
+Parsing precomputes only one orientation per family: mlgidmatch takes
+the list from pymatgen's ``get_symmetrically_distinct_miller_indices``
+(max index 5), which by default judges symmetry from the unit cell's
+shape alone, ignoring the atoms. An orientation left out of the list can
+therefore have a different pattern from the one kept in its place (a
+triclinic cell with a close to b: (0 1 0) is dropped for (1 0 0)), and
+indices above 5 are never listed. Such an orientation is simulated on
+demand by ``simulate_orientation``, never substituted.
+
+The simulation runs through mlgidmatch's own
+``CifPattern._create_all_possible_patterns``. Do not call
+``pygidsim.GIWAXS.giwaxs_2d`` from here: its signature diverges across
+pygidsim versions (``q_range=`` vs ``q_xy_range=`` / ``q_z_range=``),
+and the installed mlgidmatch is the caller that matches the installed
+pygidsim.
 
 Coordinate conventions match the rest of the codebase (``polar.py``):
 radius = |q| in Å⁻¹, angle in degrees from +q_xy toward +q_z. The
@@ -32,6 +42,7 @@ first quadrant.
 
 from __future__ import annotations
 
+import copy
 import os
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -155,7 +166,8 @@ def resolve_orientation(cif_pattern, cif_idx: int, hkl) -> tuple | None:
     ``0 0 -1`` and ``0 0 2`` all resolve to whichever spelling the
     precomputed set stores. Returns the stored orientation tuple (so
     ``extract_pattern`` will find it), or None when the direction is
-    not simulated.
+    not stored. Symmetry-equivalent indices are deliberately not matched
+    (see the module docstring).
     """
     from math import gcd
 
@@ -193,13 +205,63 @@ def orientation_index(cif_pattern, cif_idx: int, hkl) -> int | None:
     return int(idx[0]) if idx.size else None
 
 
+def can_simulate(cif_pattern) -> bool:
+    """Whether the cache can simulate an orientation it does not store."""
+    p3d = getattr(cif_pattern, "pattern_3d", None)
+    return callable(
+        getattr(cif_pattern, "_create_all_possible_patterns", None)
+    ) and all(
+        getattr(p3d, name, None) is not None
+        for name in ("q_3d", "rec", "intensities")
+    )
+
+
+def simulate_orientation(cif_pattern, cif_idx: int, hkl) -> SimulatedPattern:
+    """Simulate one orientation that parsing did not precompute.
+
+    A shallow copy of the cache, narrowed to this CIF and this
+    orientation, goes through the same mlgidmatch method that built the
+    stored patterns, so range, intensity filter and rotation convention
+    are identical. The cache itself is not modified: its orientation
+    list is what matching runs over. Raises ValueError with a
+    user-readable message.
+    """
+    cif = cif_stem(cif_pattern.cifs[cif_idx])
+    hkl = tuple(int(v) for v in hkl)
+    label = f"({hkl[0]} {hkl[1]} {hkl[2]})"
+    if not can_simulate(cif_pattern):
+        raise ValueError(
+            f"No precomputed pattern for {cif} {label} — re-parse the CIFs."
+        )
+    full = cif_pattern.pattern_3d
+    view = copy.copy(cif_pattern)
+    view.cifs = [cif_pattern.cifs[cif_idx]]
+    view.pattern_3d = SimpleNamespace(
+        q_3d=[full.q_3d[cif_idx]],
+        rec=full.rec[cif_idx:cif_idx + 1],
+        intensities=[full.intensities[cif_idx]],
+        orientations=[np.array([hkl], dtype=np.float32)],
+    )
+    try:
+        q2d_all, int2d_all = view._create_all_possible_patterns()[:2]
+        reflections = _spot_reflections(
+            np.asarray(q2d_all[0][0], dtype=float),
+            np.asarray(int2d_all[0][0], dtype=float).ravel(),
+        )
+    except Exception as exc:  # backend code: any failure goes to the user
+        raise ValueError(
+            f"Could not simulate {cif} {label}: {exc}"
+        ) from exc
+    return SimulatedPattern(cif=cif, hkl=hkl, reflections=reflections)
+
+
 def extract_pattern(cif_pattern, cif_idx: int, hkl) -> SimulatedPattern:
     """Build the displayable pattern for (CIF, orientation).
 
     ``hkl`` None or ``POWDER_HKL`` selects the powder ring pattern.
-    Raises ValueError with a human-readable message when the requested
-    pattern was not precomputed (host catches and shows it in the
-    status bar — no on-demand simulation fallback).
+    An orientation that is not stored is simulated on demand. Raises
+    ValueError with a human-readable message when neither is possible
+    (the host shows it in the status bar).
     """
     cif = cif_stem(cif_pattern.cifs[cif_idx])
     if hkl is None or tuple(int(v) for v in hkl) == POWDER_HKL:
@@ -211,9 +273,7 @@ def extract_pattern(cif_pattern, cif_idx: int, hkl) -> SimulatedPattern:
     j = orientation_index(cif_pattern, cif_idx, hkl)
     q2d_all = getattr(cif_pattern, "all_patterns_q2d", None)
     if j is None or q2d_all is None:
-        raise ValueError(
-            f"No precomputed pattern for {cif} {hkl} — re-parse the CIFs."
-        )
+        return simulate_orientation(cif_pattern, cif_idx, hkl)
     q2d = np.asarray(q2d_all[cif_idx][j], dtype=float)
     ints = np.asarray(
         cif_pattern.all_patterns_int2d[cif_idx][j], dtype=float

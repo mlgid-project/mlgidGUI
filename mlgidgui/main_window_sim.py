@@ -198,8 +198,9 @@ class SimOverlayMixin:
             self._set_sim_hint("")
 
     def _validate_sim_hkl(self, announce: bool = True) -> None:
-        """Parse + validate the typed hkl against the selected CIF's
-        precomputed orientations; sets ``_sim_user_hkl`` and the hint.
+        """Parse the typed hkl and look it up in the selected CIF's
+        precomputed orientations (one not stored is simulated when it is
+        applied); sets ``_sim_user_hkl`` and the hint.
         ``announce=False`` (repopulation paths) keeps the status bar
         quiet so frame changes never spam it."""
         self._sim_user_hkl = None
@@ -229,6 +230,12 @@ class SimOverlayMixin:
             simulation_pattern.resolve_orientation(cache, ci, hkl)
             if ci is not None else None
         )
+        if (
+            resolved is None
+            and ci is not None
+            and simulation_pattern.can_simulate(cache)
+        ):
+            resolved = hkl
         if resolved is None:
             try:
                 n = len(simulation_pattern.list_orientations(cache, ci))
@@ -245,14 +252,7 @@ class SimOverlayMixin:
                 )
             return
         self._sim_user_hkl = resolved
-        if resolved != hkl:
-            self._set_sim_hint(
-                f"Rendering the equivalent simulated orientation "
-                f"({resolved[0]} {resolved[1]} {resolved[2]}).",
-                error=False,
-            )
-        else:
-            self._set_sim_hint("")
+        self._set_sim_hint("")
 
     def _refresh_sim_matched_entries(self, _frame: int, _structures: list) -> None:
         """The frame's matched set changed (frame change, re-match,
@@ -1382,6 +1382,8 @@ class SimOverlayMixin:
         except (ValueError, IndexError, TypeError) as exc:
             self._sim_applied = None
             self.viewer.clear_simulation_pattern()
+            if self._sim_orient_mode.currentData() == "user":
+                self._set_sim_hint(str(exc))
             self.statusBar().showMessage(f"Expected pattern: {exc}", 6000)
             return
         self._sim_applied = desired

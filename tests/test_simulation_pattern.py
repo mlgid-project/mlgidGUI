@@ -379,3 +379,139 @@ def test_specs_to_boxes_roundtrip_classifies():
     )
     assert mask.tolist() == [True, True, False]
     assert sp.specs_to_boxes([]) is None
+
+
+def _simulating_cifpattern(calls):
+    """Two CIFs plus a stand-in for mlgidmatch's pattern builder, which
+    records what the narrowed copy handed to it contains."""
+    fp = _fake_cifpattern()
+
+    class _Cache(SimpleNamespace):
+        def _create_all_possible_patterns(self):
+            orient = self.pattern_3d.orientations[0]
+            calls.append((
+                list(self.cifs), self.pattern_3d.q_3d[0],
+                self.pattern_3d.rec.shape, self.pattern_3d.intensities[0],
+                orient.tolist(), orient.dtype,
+            ))
+            return (
+                [[np.array([[0.4, 0.9], [-0.4, 0.9]])]],
+                [[np.array([3.0, 6.0])]], None, None,
+            )
+
+    cache = _Cache(**vars(fp))
+    cache.cifs = ["In2O3.cif", "PbI2.cif"]
+    cache.pattern_3d = SimpleNamespace(
+        orientations=[fp.pattern_3d.orientations[0]] * 2,
+        q_3d=["q0", "q1"],
+        rec=np.stack([np.eye(3), 2 * np.eye(3)]),
+        intensities=["i0", "i1"],
+    )
+    return cache
+
+
+def test_extract_unstored_orientation_is_simulated_for_that_cif_only():
+    calls: list = []
+    cache = _simulating_cifpattern(calls)
+    stored = cache.pattern_3d.orientations
+
+    pattern = sp.extract_pattern(cache, 1, (0, 1, 0))
+
+    assert (pattern.cif, pattern.hkl) == ("pbi2", (0, 1, 0))
+    assert [(r.q_xy, r.q_z, r.rel_intensity) for r in pattern.reflections] \
+        == [(0.4, 0.9, 1.0)]
+    assert calls == [(
+        ["PbI2.cif"], "q1", (1, 3, 3), "i1", [[0.0, 1.0, 0.0]], np.float32,
+    )]
+    # The cache that matching runs over is left as it was.
+    assert cache.cifs == ["In2O3.cif", "PbI2.cif"]
+    assert cache.pattern_3d.orientations is stored
+    assert sp.list_orientations(cache, 1) == [(1, 1, 1), (0, 0, 2)]
+
+
+def test_extract_stored_orientation_is_not_simulated_again():
+    calls: list = []
+    sp.extract_pattern(_simulating_cifpattern(calls), 0, (1, 1, 1))
+    assert calls == []
+
+
+def test_simulation_failure_is_a_readable_value_error():
+    cache = _simulating_cifpattern([])
+
+    def _boom():
+        raise RuntimeError("no reflections in range")
+
+    cache._create_all_possible_patterns = _boom
+    # copy.copy keeps instance attributes, so the stub reaches the view.
+    with pytest.raises(ValueError, match=r"in2o3 \(0 1 0\).*no reflections"):
+        sp.extract_pattern(cache, 0, (0, 1, 0))
+
+
+def test_can_simulate_needs_builder_and_3d_data():
+    assert sp.can_simulate(_simulating_cifpattern([]))
+    assert not sp.can_simulate(_fake_cifpattern())
+    cache = _simulating_cifpattern([])
+    cache.pattern_3d.q_3d = None
+    assert not sp.can_simulate(cache)
+
+
+_TRICLINIC_CIF = """data_test
+_cell_length_a 8.81
+_cell_length_b 8.82
+_cell_length_c 12.0
+_cell_angle_alpha 97.0
+_cell_angle_beta 94.0
+_cell_angle_gamma 90.2
+_symmetry_space_group_name_H-M 'P -1'
+loop_
+_symmetry_equiv_pos_as_xyz
+'x, y, z'
+'-x, -y, -z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Pb1 Pb 0.11 0.23 0.37
+I1 I 0.41 0.07 0.19
+I2 I 0.72 0.58 0.31
+"""
+
+
+def test_real_backend_simulates_orientations_the_parse_dropped(tmp_path):
+    """a is close to b here, so parsing keeps (1 0 0) in place of
+    (0 1 0) although their patterns differ. Needs the backend."""
+    cif_preprocess = pytest.importorskip(
+        "mlgidmatch.preprocess.cif_preprocess"
+    )
+    from mlgidgui import pipeline
+
+    (tmp_path / "tri.cif").write_text(_TRICLINIC_CIF)
+    cache = pipeline.parse_cif_input(
+        str(tmp_path / "tri.cif"), tmp_path / "no_file.h5"
+    )
+    assert isinstance(cache, cif_preprocess.CifPattern)
+    assert sp.can_simulate(cache)
+    assert sp.resolve_orientation(cache, 0, (0, 1, 0)) is None
+    kept = sp.resolve_orientation(cache, 0, (1, 0, 0))
+    assert kept is not None
+
+    def spots(pattern):
+        return np.array([
+            (r.q_xy, r.q_z, r.rel_intensity) for r in pattern.reflections
+        ])
+
+    # On-demand reproduces a stored pattern.
+    stored = sp.extract_pattern(cache, 0, kept)
+    again = sp.simulate_orientation(cache, 0, kept)
+    np.testing.assert_allclose(spots(again), spots(stored), atol=1e-5)
+
+    dropped = sp.extract_pattern(cache, 0, (0, 1, 0))
+    assert dropped.reflections
+    assert (
+        spots(dropped).shape != spots(stored).shape
+        or not np.allclose(spots(dropped), spots(stored), atol=1e-3)
+    )
+    # Above the parse's index limit of 5.
+    assert sp.extract_pattern(cache, 0, (0, 1, 7)).reflections

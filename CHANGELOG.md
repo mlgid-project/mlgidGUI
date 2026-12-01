@@ -4,6 +4,19 @@ All notable changes to mlgidGUI (called mlgidLAB until 1.0.0) are recorded
 here. Versions follow [PEP 440](https://peps.python.org/pep-0440/); `aN`
 suffixes are alpha pre-releases.
 
+## 1.2.2 (2026-12-01)
+
+### Fixed
+
+- **Expected pattern: any orientation can be shown.** Typing some
+  orientations, for example `010`, was refused with "is not a simulated
+  orientation". Parsing the CIFs precomputes only one orientation of
+  each family judged equivalent from the shape of the unit cell, with
+  indices up to 5. An orientation outside that list is now simulated
+  when you ask for it. It is calculated as typed, not replaced by its
+  listed counterpart: for some structures the two patterns differ.
+  Matching still tests only the precomputed list.
+
 ## 1.2.1 (2026-11-26)
 
 ### Changed
