@@ -442,6 +442,9 @@ def test_two_files_keep_separate_histories(editing, monkeypatch, tmp_path):
     other = NexusSession.open(second)
     editing._sessions.append(other)
     editing._confirm_discard_changes = lambda session=None: True
+    # Two files are unsaved at teardown, which would open the "close all"
+    # dialog and hang the run.
+    editing._confirm_close_window = lambda: True
 
     _show(editing, "/entry_0000", monkeypatch)
     editing.structure_panel.attributeAdded.emit("title", "str", "first file")

@@ -21,6 +21,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from mlgidgui import session as session_mod
 from mlgidgui.session import NexusSession
 
@@ -103,6 +105,101 @@ def test_save_writes_back_and_clears_dirty(main_window, synthetic_nexus):
         assert "stale_marker" not in f["entry_0000/data"].attrs
 
 
+def test_save_prompt_preselects_save(main_window, synthetic_nexus, monkeypatch):
+    """Ctrl+S asks before overwriting, with Save preselected so Enter
+    confirms. A declined prompt writes nothing."""
+    from PySide6.QtWidgets import QMessageBox
+
+    session = _open(main_window, synthetic_nexus)
+    session.mark_dirty()
+    asked = []
+
+    def question(parent, title, text, buttons, default):
+        asked.append((buttons, default))
+        return QMessageBox.StandardButton.Cancel
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    main_window._action_save()
+
+    ((buttons, default),) = asked
+    assert default == QMessageBox.StandardButton.Save
+    assert buttons & QMessageBox.StandardButton.Cancel
+    assert session.dirty is True
+
+
+def _two_unsaved(window, path, tmp_path):
+    """Two open files, both with unsaved changes and a marker on disk
+    that only a save would remove."""
+    import shutil
+
+    import h5py
+
+    second = tmp_path / "second.h5"
+    shutil.copy(path, second)
+    sessions = [_open(window, path), NexusSession.open(second)]
+    # The synchronous open skips the file list the close path walks.
+    for s in sessions:
+        if s not in window._sessions:
+            window._sessions.append(s)
+    assert window._sessions == sessions
+    for p in (path, second):
+        with h5py.File(p, "r+") as f:
+            f["entry_0000/data"].attrs["stale_marker"] = "pre_save"
+    for s in sessions:
+        s.mark_dirty()
+    return sessions, (path, second)
+
+
+def _saved(path) -> bool:
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        return "stale_marker" not in f["entry_0000/data"].attrs
+
+
+@pytest.mark.parametrize(
+    "answers, closes, saved",
+    [
+        (["Close All Without Saving"], True, [False, False]),
+        (["Cancel"], False, [False, False]),
+        (["Save", "Discard"], True, [True, False]),
+        (["Discard", "Save"], True, [False, True]),
+    ],
+)
+def test_closing_with_several_unsaved_files(
+    main_window, synthetic_nexus, tmp_path, monkeypatch, answers, closes, saved
+):
+    """The first question offers "close all"; the last unsaved file gets
+    the ordinary three-button question."""
+    from PySide6.QtWidgets import QMessageBox
+
+    sessions, paths = _two_unsaved(main_window, synthetic_nexus, tmp_path)
+    todo = list(answers)
+
+    def click(box):
+        wanted = todo.pop(0)
+        (button,) = [
+            b for b in box.buttons() if b.text().replace("&", "") == wanted
+        ]
+        button.click()
+
+    def question(parent, title, text, buttons, default):
+        return getattr(QMessageBox.StandardButton, todo.pop(0))
+
+    monkeypatch.setattr(QMessageBox, "exec", click)
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+
+    try:
+        assert main_window._confirm_close_window() is closes
+        assert todo == []
+        assert [_saved(p) for p in paths] == saved
+    finally:
+        # Let the fixture's teardown close without prompting, also
+        # after a failure (a real dialog would hang the run).
+        for s in sessions:
+            s.dirty = False
+
+
 def test_close_event_is_idempotent(main_window, synthetic_nexus):
     """closeEvent must be safe to deliver more than once.
 
@@ -179,3 +276,199 @@ def test_stale_sweep_also_removes_dirs_the_alphas_leaked(tmp_path, monkeypatch):
     assert session_mod.sweep_stale_temp_dirs() == 2
     assert not old.exists() and not new.exists()
     assert other.is_dir()
+
+
+# -- the temp folder for working copies (Settings) ------------------------
+
+
+@pytest.fixture
+def chosen_temp(tmp_path):
+    """A folder set as the temp folder, and unset again afterwards."""
+    from PySide6.QtCore import QSettings
+
+    folder = tmp_path / "scratch"
+    folder.mkdir()
+    QSettings().setValue(session_mod.TEMP_DIR_KEY, str(folder))
+    yield folder
+    QSettings().remove(session_mod.TEMP_DIR_KEY)
+
+
+def test_by_default_working_copies_go_to_the_system_temp(synthetic_nexus):
+    import tempfile
+    from pathlib import Path
+
+    session = NexusSession.open(synthetic_nexus)
+    try:
+        assert session.temp_path.parent.parent == Path(tempfile.gettempdir())
+        assert session.temp_dir_fallback is False
+    finally:
+        session.close()
+
+
+def test_working_copies_go_to_the_chosen_folder(synthetic_nexus, chosen_temp):
+    session = NexusSession.open(synthetic_nexus)
+    temp_dir = session.temp_path.parent
+    assert temp_dir.parent == session_mod.host_temp_dir(chosen_temp)
+    assert temp_dir.name.startswith(f"mlgidgui_{os.getpid()}_")
+    assert session.temp_dir_fallback is False
+    session.mark_dirty()
+    session.save()
+    session.close()
+    assert not temp_dir.exists()
+    assert synthetic_nexus.is_file()
+
+
+def test_a_missing_chosen_folder_falls_back_and_is_not_created(
+    synthetic_nexus, chosen_temp,
+):
+    """An unmounted drive must not be recreated on the system disk."""
+    import tempfile
+    from pathlib import Path
+
+    chosen_temp.rmdir()
+    session = NexusSession.open(synthetic_nexus)
+    try:
+        assert session.temp_path.parent.parent == Path(tempfile.gettempdir())
+        assert session.temp_dir_fallback is True
+        assert not chosen_temp.exists()
+    finally:
+        session.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no sweep on Windows")
+def test_the_sweep_covers_only_this_computers_part_of_the_chosen_folder(
+    chosen_temp,
+):
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    name = f"mlgidgui_{child.pid}_x"
+    mine = session_mod.host_temp_dir(chosen_temp) / name
+    other_computer = chosen_temp / "mlgidgui-otherhost" / name
+    loose = chosen_temp / name
+    for d in (mine, other_computer, loose):
+        d.mkdir(parents=True)
+
+    session_mod.sweep_stale_temp_dirs()
+
+    assert not mine.exists()
+    assert other_computer.exists() and loose.exists()
+
+
+def test_the_temp_folder_is_set_and_cleared_in_settings(
+    main_window, tmp_path, monkeypatch,
+):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QDialog, QMessageBox
+
+    from mlgidgui.main_window_dialogs import _SettingsDialog
+
+    QSettings().remove(session_mod.TEMP_DIR_KEY)
+    warned = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a: warned.append(a[2])),
+    )
+    dialog = _SettingsDialog(main_window)
+    assert dialog._edit_temp_dir.text() == ""
+
+    dialog._edit_temp_dir.setText(str(tmp_path / "nowhere"))
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert "not an existing folder" in warned[0]
+
+    dialog._edit_temp_dir.setText(str(tmp_path))
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.save_to_qsettings()
+    assert session_mod.custom_temp_dir() == tmp_path
+
+    again = _SettingsDialog(main_window)
+    again._edit_temp_dir.setText("")
+    again.save_to_qsettings()
+    assert session_mod.custom_temp_dir() is None
+
+
+# -- the Settings dialog: layout and search --------------------------------
+
+
+def _shown_tabs(dialog) -> list[str]:
+    tabs = dialog._tabs
+    return [tabs.tabText(i) for i in range(tabs.count()) if tabs.isTabVisible(i)]
+
+
+def test_settings_tabs_and_where_things_live(main_window):
+    from mlgidgui.main_window_dialogs import _SettingsDialog
+
+    dialog = _SettingsDialog(main_window)
+    assert _shown_tabs(dialog) == [
+        "Display", "Peaks", "Peak lists", "Files", "Workflow",
+    ]
+
+    def tab_of(widget):
+        for i in range(dialog._tabs.count()):
+            if dialog._tabs.widget(i).isAncestorOf(widget):
+                return dialog._tabs.tabText(i)
+
+    assert tab_of(dialog._edit_temp_dir) == "Files"
+    assert tab_of(dialog._chk_zoom_peak) == "Peaks"
+    assert tab_of(dialog._chk_select_next) == "Peaks"
+    assert tab_of(dialog._chk_fit_area) == "Display"
+
+
+@pytest.mark.parametrize("query, tabs", [
+    ("temp", ["Files"]),
+    ("FOLDER", ["Files"]),
+    ("delet", ["Peaks"]),
+    ("zoom", ["Peaks"]),
+    ("playback", ["Display"]),
+    ("dataset", ["Peak lists"]),
+])
+def test_settings_search_narrows_to_the_matching_tabs(main_window, query, tabs):
+    from mlgidgui.main_window_dialogs import _SettingsDialog
+
+    dialog = _SettingsDialog(main_window)
+    dialog._search.edit.setText(query)
+    assert _shown_tabs(dialog) == tabs
+    assert dialog._tabs.tabText(dialog._tabs.currentIndex()) == tabs[0]
+    assert dialog._search.no_match.isHidden()
+
+    dialog._search.edit.clear()
+    assert len(_shown_tabs(dialog)) == 5
+
+
+def test_settings_search_hides_the_other_options(main_window):
+    from mlgidgui.main_window_dialogs import _SettingsDialog
+
+    dialog = _SettingsDialog(main_window)
+    dialog._search.edit.setText("select next")
+    assert not dialog._chk_select_next.isHidden()
+    assert dialog._chk_peak_link.isHidden()
+
+    dialog._search.edit.setText("no such thing")
+    assert _shown_tabs(dialog) == []
+    assert not dialog._search.no_match.isHidden()
+
+    dialog._search.edit.clear()
+    assert not dialog._chk_peak_link.isHidden()
+
+
+def test_enter_and_escape_in_the_search_do_not_close_settings(
+    main_window, qtbot,
+):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog
+
+    from mlgidgui.main_window_dialogs import _SettingsDialog
+
+    dialog = _SettingsDialog(main_window)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    edit = dialog._search.edit
+    edit.setText("temp")
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    assert dialog.isVisible()
+    QTest.keyClick(edit, Qt.Key.Key_Escape)
+    assert dialog.isVisible() and edit.text() == ""
+    QTest.keyClick(edit, Qt.Key.Key_Escape)
+    assert not dialog.isVisible()
+    assert dialog.result() == QDialog.DialogCode.Rejected

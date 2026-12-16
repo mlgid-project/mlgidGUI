@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 from mlgidgui import diagnostics, update_check
 from mlgidgui.controls_help import ControlsDialog
+from mlgidgui.feedback_dialog import FeedbackDialog
 from mlgidgui.widgets import make_progress_dialog
 from mlgidgui.update_ui import (
     _UpdateCheckWorker,
@@ -58,6 +59,13 @@ class UpdateMixin:
         self.action_about = QAction("&About mlgidGUI…", self)
         self.action_about.triggered.connect(self._show_about)
         help_menu.addAction(self.action_about)
+        self.action_feedback = QAction("Send &feedback\u2026", self)
+        self.action_feedback.setToolTip(
+            "Report a problem or send a suggestion to the developers. You "
+            "see the text before anything is sent."
+        )
+        self.action_feedback.triggered.connect(lambda: self.open_feedback())
+        help_menu.addAction(self.action_feedback)
         self.action_copy_diagnostics = QAction("&Copy diagnostics", self)
         self.action_copy_diagnostics.setToolTip(
             "Copy environment info + active session details + recent "
@@ -217,9 +225,29 @@ class UpdateMixin:
             logger.debug("no wordmark for the About dialog", exc_info=True)
         box.exec()
 
+    def open_feedback(self, error: str = "") -> None:
+        """The feedback window; ``error`` is a traceback to report."""
+        dialog = FeedbackDialog(
+            self, self._diagnostics_text(log_line_count=200), error=error,
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._feedback_dialog = dialog
+        # Not modal: the user may want to look at the app while writing.
+        dialog.show()
+
     def _copy_diagnostics(self) -> None:
-        """Build a plain-text diagnostics blob and put it on the
-        clipboard. Sections:
+        """Put :meth:`_diagnostics_text` on the clipboard."""
+        diagnostics = self._diagnostics_text()
+        QApplication.clipboard().setText(diagnostics)
+        # Tell the user it landed — status-bar message rather than a
+        # modal because copying is a low-friction action.
+        self.statusBar().showMessage(
+            f"Copied {len(diagnostics)} chars of diagnostics to clipboard",
+            5000,
+        )
+
+    def _diagnostics_text(self, log_line_count: int = 50) -> str:
+        """A plain-text diagnostics blob. Sections:
 
         1. Versions — same map as the About dialog.
         2. Active session — file path, mode, entry, frame.
@@ -267,7 +295,7 @@ class UpdateMixin:
         if hasattr(self, "_log_view"):
             try:
                 blob = self._log_view.toPlainText()
-                log_lines = blob.splitlines()[-50:]
+                log_lines = blob.splitlines()[-log_line_count:]
             except Exception:
                 logger.debug("suppressed exception in MainWindow._copy_diagnostics", exc_info=True)
                 pass
@@ -280,18 +308,12 @@ class UpdateMixin:
             + "\n".join(ver_lines)
             + "\n\n=== Active session ===\n"
             + "\n".join(session_lines)
-            + "\n\n=== Recent log lines (last 50) ===\n"
+            + f"\n\n=== Recent log lines (last {log_line_count}) ===\n"
             + "\n".join(log_lines)
             + "\n"
         )
 
-        QApplication.clipboard().setText(diagnostics)
-        # Tell the user it landed — status-bar message rather than a
-        # modal because copying is a low-friction action.
-        self.statusBar().showMessage(
-            f"Copied {len(diagnostics)} chars of diagnostics to clipboard",
-            5000,
-        )
+        return diagnostics
 
     # -- Update check + post-update changelog --
 

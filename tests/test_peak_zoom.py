@@ -238,7 +238,7 @@ def test_the_setting_turns_the_zoom_off(viewer):
 
 
 @pytest.mark.gui
-def test_the_settings_dialog_has_the_zoom_option_on_the_display_tab(qtbot):
+def test_the_settings_dialog_has_the_zoom_option_on_the_peaks_tab(qtbot):
     from PySide6.QtWidgets import QWidget
     from mlgidgui.main_window_dialogs import _SettingsDialog
 
@@ -247,9 +247,10 @@ def test_the_settings_dialog_has_the_zoom_option_on_the_display_tab(qtbot):
     dlg = _SettingsDialog(parent)
     qtbot.addWidget(dlg)
     titles = [dlg._tabs.tabText(i) for i in range(dlg._tabs.count())]
-    assert titles == ["Display", "Peaks", "Interface"]
+    assert titles == ["Display", "Peaks", "Peak lists", "Files", "Workflow"]
     display = dlg._tabs.widget(0)
-    assert display.isAncestorOf(dlg._chk_zoom_peak)
+    peaks = dlg._tabs.widget(1)
+    assert peaks.isAncestorOf(dlg._chk_zoom_peak)
     assert display.isAncestorOf(dlg._chk_profile_mask)
-    assert dlg._tabs.widget(1).isAncestorOf(dlg._chk_peak_link)
-    assert dlg._tabs.widget(2).isAncestorOf(dlg._chk_rail_run_opens_dock)
+    assert peaks.isAncestorOf(dlg._chk_peak_link)
+    assert dlg._tabs.widget(4).isAncestorOf(dlg._chk_rail_run_opens_dock)

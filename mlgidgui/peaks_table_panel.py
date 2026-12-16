@@ -148,6 +148,25 @@ class _PeakTableView(QTableView):
 
     deleteRequested = Signal()
 
+    def focusInEvent(self, event) -> None:  # type: ignore[override]
+        """Getting focus back must not pick a row.
+
+        Qt makes the first row current when a view without a current row
+        receives focus, and the panel reads that as the user choosing it:
+        after a delete (or any cleared selection) the first peak got
+        selected and the image zoomed to it.
+        """
+        model = self.selectionModel()
+        if model is None or self.currentIndex().isValid():
+            super().focusInEvent(event)
+            return
+        blocked = model.blockSignals(True)
+        try:
+            super().focusInEvent(event)
+            model.clearCurrentIndex()
+        finally:
+            model.blockSignals(blocked)
+
     def keyPressEvent(self, event) -> None:  # type: ignore[override]
         if (
             event.key() == Qt.Key.Key_Delete

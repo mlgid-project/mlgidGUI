@@ -44,6 +44,12 @@ PLAYBACK_TOTAL_S_KEY = "playbackTotalTimeS"
 # ``ParameterPanel._restore_quick_target``).
 QUICK_TARGET_KEY = "quickSelectTarget"
 
+# After a delete, select the peak with the next id (and, with zoom-to-peak
+# on, move the view to it). Off: the view stays exactly where it is, so the
+# deleted peak can be redrawn.
+SELECT_NEXT_AFTER_DELETE_KEY = "peaks/select_next_after_delete"
+DEFAULT_SELECT_NEXT_AFTER_DELETE = False
+
 PEAK_LINK_KEY = "peakLinkFittedToDetected"
 PEAK_LINK_REVERSE_KEY = "peakLinkFittedDeleteRemovesDetected"
 DEFAULT_PEAK_LINK = True

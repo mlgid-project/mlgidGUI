@@ -1695,6 +1695,14 @@ class BuildMixin:
                     "sb-cell-active"
                     if w in (self._sb_file, self._sb_quick) else "sb-cell")
             sb.addPermanentWidget(w)
+        self._sb_feedback = QToolButton()
+        self._sb_feedback.setText("Send feedback")
+        self._sb_feedback.setAutoRaise(True)
+        self._sb_feedback.setToolTip(
+            "Report a problem or send a suggestion to the developers."
+        )
+        self._sb_feedback.clicked.connect(lambda: self.open_feedback())
+        sb.addPermanentWidget(self._sb_feedback)
         # The pipeline cell is the one place a run reports from, so make
         # it the way into the log of that run.
         self._sb_pipeline.setToolTip("Pipeline activity — click to open the Logs dock")

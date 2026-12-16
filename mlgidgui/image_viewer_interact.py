@@ -25,7 +25,9 @@ from mlgidgui.peak_picking import (
     RING_EDGE_TOL_PX,
 )
 from mlgidgui.main_window_constants import (
+    DEFAULT_SELECT_NEXT_AFTER_DELETE,
     DEFAULT_ZOOM_TO_SELECTED_PEAK,
+    SELECT_NEXT_AFTER_DELETE_KEY,
     ZOOM_TO_SELECTED_PEAK_KEY,
 )
 from mlgidgui.peak_link import read_bool
@@ -1798,7 +1800,9 @@ class ViewerInteractMixin:
     ) -> int | None:
         """After a delete, select the peak that follows the deleted one.
 
-        Walks the peaks of ``kind`` on the current frame in id order, the
+        Only with the "select the next peak" setting on (it is off by
+        default); otherwise nothing is selected and the view does not
+        move. Walks the peaks of ``kind`` on the current frame in id order, the
         way ``step_selection`` does, and selects the one with the
         smallest id above the highest deleted id: gaps left by earlier
         deletes are skipped, and a fitted row hidden by the "show only
@@ -1810,6 +1814,10 @@ class ViewerInteractMixin:
         ``_set_selected``, so the view follows it exactly as after a
         click. Returns the id selected, or None.
         """
+        if not read_bool(
+            SELECT_NEXT_AFTER_DELETE_KEY, DEFAULT_SELECT_NEXT_AFTER_DELETE,
+        ):
+            return None
         frame = self.current_frame
         table = (self._frame_peaks.get(frame) or {}).get(kind)
         if table is None or len(table) == 0:

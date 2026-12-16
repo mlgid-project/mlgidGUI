@@ -5,7 +5,9 @@ meant clicking the next box after every delete. Now the selection moves
 to the peak of the same kind whose id is the next one after the deleted
 one (gaps left by earlier deletes are skipped, like the Down / Up
 stepping); when nothing comes after, the last remaining peak is
-selected, and with none left the selection stays empty. A bulk delete
+selected, and with none left the selection stays empty. This is a
+setting, off by default: without it nothing is selected and the view
+stays put (last section). A bulk delete
 goes by the highest deleted id. Undo selects the restored peak(s) only,
 redo goes back to the neighbour. Source: image_viewer_interact.py
 ``select_neighbour_of_deleted``; main_window_peaks.py
@@ -14,10 +16,12 @@ redo goes back to the neighbour. Source: image_viewer_interact.py
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QMessageBox
 
 from mlgidgui import file_model
 from mlgidgui.image_viewer import SelectedPeak
+from mlgidgui.main_window_constants import SELECT_NEXT_AFTER_DELETE_KEY
 from mlgidgui.session import NexusSession
 
 pytestmark = pytest.mark.gui
@@ -33,6 +37,14 @@ def _confirm_delete(monkeypatch):
         QMessageBox, "question",
         staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
     )
+
+
+@pytest.fixture(autouse=True)
+def _select_next_on():
+    """The behaviour under test is opt-in; switch it on, and back off."""
+    QSettings().setValue(SELECT_NEXT_AFTER_DELETE_KEY, True)
+    yield
+    QSettings().remove(SELECT_NEXT_AFTER_DELETE_KEY)
 
 
 def _open(window, path):
@@ -311,3 +323,88 @@ def test_deleting_twice_in_a_row_walks_through_the_ids(
         seen.append(_selected(w))
     assert seen == [[("detected", 1)], [("detected", 2)]]
     assert _table_ids(table) == [2]
+
+
+# -- off (the default): the view stays where it is --------------------------
+
+
+def _view(window):
+    return window.viewer._plot.getViewBox().viewRange()
+
+
+@pytest.mark.parametrize("mode", ["cartesian", "polar"])
+@pytest.mark.parametrize("kind", ["detected", "fitted"])
+def test_by_default_a_delete_selects_nothing_and_keeps_the_view(
+    main_window, synthetic_nexus_with_peaks, qtbot, mode, kind,
+):
+    """So a deleted peak can be redrawn where it was."""
+    from mlgidgui.viewer_styles import MODE_CARTESIAN, MODE_POLAR
+
+    QSettings().remove(SELECT_NEXT_AFTER_DELETE_KEY)
+    main_window.resize(1400, 900)
+    main_window.show()
+    qtbot.waitExposed(main_window)
+    w = _open(main_window, synthetic_nexus_with_peaks)
+    w.viewer.set_mode({"cartesian": MODE_CARTESIAN, "polar": MODE_POLAR}[mode])
+    qtbot.wait(50)
+    sels = _select(w, kind, 0)          # zooms to the peak (that default is on)
+    qtbot.wait(50)
+    before = _view(w)
+
+    _delete(w, sels)
+    qtbot.wait(50)
+
+    assert _selected(w) == []
+    for axis_after, axis_before in zip(_view(w), before):
+        assert axis_after == pytest.approx(axis_before)
+
+    w.viewer.undo_last_action()
+    w.viewer.redo_last_action()
+    assert _selected(w) == []
+
+
+def test_the_setting_is_off_by_default_and_saved_from_the_dialog(main_window):
+    from mlgidgui.main_window_dialogs import _SettingsDialog
+
+    QSettings().remove(SELECT_NEXT_AFTER_DELETE_KEY)
+    dialog = _SettingsDialog(main_window)
+    assert not dialog._chk_select_next.isChecked()
+    dialog._chk_select_next.setChecked(True)
+    dialog.save_to_qsettings()
+    assert _SettingsDialog(main_window)._chk_select_next.isChecked()
+
+
+def test_by_default_a_delete_from_the_table_leaves_nothing_selected(
+    main_window, synthetic_nexus_with_peaks, peak_link_off, qtbot,
+):
+    """The table must not pick a row of its own afterwards (that would
+    zoom the image away from where the peak was)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    QSettings().remove(SELECT_NEXT_AFTER_DELETE_KEY)
+    w = main_window
+    w.resize(1400, 900)
+    w.show()
+    qtbot.waitExposed(w)
+    _open(w, synthetic_nexus_with_peaks)
+    table = _click_row(qtbot, w, 1)
+    assert _selected(w) == [("detected", 1)]
+    before = _view(w)
+
+    table.setFocus()
+    QTest.keyClick(table, Qt.Key.Key_Delete)
+    qtbot.wait(100)
+    w.viewer.setFocus()                 # focus leaves the table and returns
+    qtbot.wait(50)
+    table.setFocus()
+    qtbot.wait(100)
+
+    assert _selected(w) == []
+    for axis_after, axis_before in zip(_view(w), before):
+        assert axis_after == pytest.approx(axis_before)
+    assert _table_ids(table) == []
+
+    # A click still selects, the first row included.
+    _click_row(qtbot, w, 0)
+    assert _selected(w) == [("detected", 0)]

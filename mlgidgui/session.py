@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import re
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -13,6 +15,12 @@ from mlgidgui import h5_repack
 
 
 SessionKind = Literal["nexus", "raw"]
+
+log = logging.getLogger("mlgidgui")
+
+#: Settings key of the user's own folder for working copies. Empty or
+#: absent: the system temp dir, as before the setting existed.
+TEMP_DIR_KEY = "files/temp_dir"
 
 # NexusSession copies each opened file into its own per-session temp dir named
 # ``mlgidgui_<pid>_*`` under the system temp dir; all edits target that working
@@ -79,6 +87,50 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def custom_temp_dir() -> Path | None:
+    """The folder chosen in Settings for working copies, or None."""
+    from PySide6.QtCore import QSettings
+
+    text = str(QSettings().value(TEMP_DIR_KEY, "") or "").strip()
+    return Path(text).expanduser() if text else None
+
+
+def host_temp_dir(base: Path) -> Path:
+    """Where this computer puts its working copies inside ``base``.
+
+    A chosen folder may sit on a shared drive. The stale-dir sweep tells a
+    live copy from a leaked one by its process id, which says nothing
+    about another computer's processes, so every computer gets (and only
+    ever sweeps) its own subfolder.
+    """
+    host = re.sub(r"[^A-Za-z0-9_.-]", "_", socket.gethostname()) or "host"
+    return base / f"mlgidgui-{host}"
+
+
+def _make_session_dir() -> tuple[Path, bool]:
+    """A fresh per-session temp dir, and whether it is a fallback.
+
+    The chosen folder is used when it exists and can be written to. It is
+    deliberately not created: a drive that is not mounted would otherwise
+    be "recreated" on the system disk.
+    """
+    prefix = f"{_TEMP_DIR_PREFIX}{os.getpid()}_"
+    base = custom_temp_dir()
+    if base is not None:
+        try:
+            if not base.is_dir():
+                raise FileNotFoundError(f"{base} is not a folder")
+            sub = host_temp_dir(base)
+            sub.mkdir(exist_ok=True)
+            return Path(tempfile.mkdtemp(prefix=prefix, dir=sub)), False
+        except OSError as exc:
+            log.warning(
+                "Cannot use the chosen temp folder %s (%s); using the "
+                "system temp folder instead.", base, exc,
+            )
+    return Path(tempfile.mkdtemp(prefix=prefix)), base is not None
+
+
 def sweep_stale_temp_dirs() -> int:
     """Delete ``mlgidgui_<pid>_*`` (and the alphas' ``mlgidlab_<pid>_*``) temp dirs whose owning process is gone.
 
@@ -86,12 +138,15 @@ def sweep_stale_temp_dirs() -> int:
     that exited without ``close()`` (crash / kill / power loss). Only PID-tagged
     dirs whose PID is no longer alive are removed, so a concurrently running
     instance is never disturbed. Returns the number of dirs removed."""
-    root = Path(tempfile.gettempdir())
+    roots = [Path(tempfile.gettempdir())]
+    chosen = custom_temp_dir()
+    if chosen is not None:
+        roots.append(host_temp_dir(chosen))
     me = os.getpid()
     pat = re.compile(r"^mlgid(?:gui|lab)_(\d+)_")
     removed = 0
     try:
-        candidates = [d for prefix in _SWEPT_PREFIXES
+        candidates = [d for root in roots for prefix in _SWEPT_PREFIXES
                       for d in root.glob(prefix + "*")]
     except OSError:
         return 0
@@ -217,7 +272,7 @@ class NexusSession(BaseSession):
         if not original.is_file():
             raise FileNotFoundError(original)
 
-        temp_dir = Path(tempfile.mkdtemp(prefix=f"{_TEMP_DIR_PREFIX}{os.getpid()}_"))
+        temp_dir, fell_back = _make_session_dir()
         temp_path = temp_dir / original.name
         try:
             if progress is None:
@@ -229,7 +284,9 @@ class NexusSession(BaseSession):
             raise
 
         _register_temp_dir(temp_dir)
-        return cls(original_path=original, temp_path=temp_path)
+        session = cls(original_path=original, temp_path=temp_path)
+        session.temp_dir_fallback = fell_back
+        return session
 
     @staticmethod
     def _copy_with_progress(

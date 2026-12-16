@@ -4,6 +4,47 @@ All notable changes to mlgidGUI (called mlgidLAB until 1.0.0) are recorded
 here. Versions follow [PEP 440](https://peps.python.org/pep-0440/); `aN`
 suffixes are alpha pre-releases.
 
+## 1.3.0 (unreleased)
+
+### Added
+
+- **Send feedback or report an error** from Help > Send feedback or the
+  button at the right of the status bar. Describe what you did; the window
+  adds versions, the open file, recent log lines, recent error messages and
+  the last hard crash, all visible and editable. Send it by email or as a
+  GitHub issue, or copy or save it. Nothing is sent by itself.
+- **Unexpected errors are no longer silent.** They used to go only to the
+  terminal. A prompt now offers to report them, once per distinct error,
+  and can be silenced until the next start.
+- **Search in Settings.** Type in the box at the top (Ctrl+F) to see only
+  the matching options, on whichever tab they are.
+- **Choose the temp folder.** Opened files are copied to a temporary folder
+  and edited there until you save. Settings > Files > Temporary files
+  lets you pick another folder, for example when the system one is too small
+  for large files. Empty means the system default, as before. It applies to
+  files opened from then on. If the folder cannot be used (a drive that is
+  not mounted, say), the system default is used and the log says so.
+
+### Changed
+
+- **Settings are sorted by topic**: Display, Peaks, Peak lists, Files and
+  Workflow (the Interface tab is gone). "Zoom to a peak when it is
+  selected" moved from Display to Peaks, next to the delete behaviour.
+- **Ctrl+S: Enter now saves.** The "Overwrite the original file?" question
+  preselects Save instead of Cancel. Escape still cancels.
+- **Closing the window with several unsaved files** offers "Close All
+  Without Saving" next to Save, Discard and Cancel, so you no longer have
+  to answer once per file.
+- **Deleting a peak no longer jumps to the next one** unless you ask for
+  it. The zoom and position stay as they are, so you can redraw the peak.
+  To get the old behaviour back, tick "Select the next peak after deleting
+  one" under Settings > Peaks > Selecting and deleting.
+
+### Fixed
+
+- **The Peaks table no longer picks its first row on its own** when
+  keyboard focus returns to it with nothing selected.
+
 ## 1.2.2 (2026-12-01)
 
 ### Fixed

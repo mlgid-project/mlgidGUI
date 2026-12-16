@@ -16,7 +16,7 @@ os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
 
 from PySide6.QtWidgets import QApplication
 
-__version__ = "1.2.2"
+__version__ = "1.3.0"
 
 
 def _enable_crash_log() -> None:
@@ -103,19 +103,6 @@ def main() -> int:
     # caught too.
     _enable_crash_log()
     app = QApplication(sys.argv)
-    # Reclaim working-copy temp dirs leaked by a previous run that was killed
-    # before its graceful close ran (see mlgidgui.session). Only removes dirs
-    # whose owning PID is dead, so a second running instance is left alone.
-    try:
-        import logging
-        from mlgidgui import session as _session
-        _n = _session.sweep_stale_temp_dirs()
-        if _n:
-            logging.getLogger("mlgidgui").info(
-                "Reclaimed %d stale temp working-copy dir(s) from a prior run.", _n
-            )
-    except Exception:
-        pass
     # Set both org + app names so QSettings has a stable key path on
     # every platform (used by the Recent files menu, may grow other
     # persisted preferences over time).
@@ -129,6 +116,19 @@ def main() -> int:
     except Exception:
         logging.getLogger("mlgidgui").debug(
             "could not copy the mlgidLAB settings", exc_info=True)
+    # Reclaim working-copy temp dirs leaked by a previous run that was killed
+    # before its graceful close ran (see mlgidgui.session). Only removes dirs
+    # whose owning PID is dead, so a second running instance is left alone.
+    try:
+        import logging
+        from mlgidgui import session as _session
+        _n = _session.sweep_stale_temp_dirs()
+        if _n:
+            logging.getLogger("mlgidgui").info(
+                "Reclaimed %d stale temp working-copy dir(s) from a prior run.", _n
+            )
+    except Exception:
+        pass
     # The name the shell matches a window to an *application* by: Qt
     # advertises it as the Wayland ``app_id`` and the X11 ``WM_CLASS``
     # instance name. Both are stamped when a window is created and never
@@ -181,6 +181,11 @@ def main() -> int:
     # was known; re-seed so a light-theme user gets the light wordmark.
     window._refresh_welcome_view()
     window.show()
+    # Errors nothing else catches would only reach stderr: record them and
+    # offer to report them. Installed here, not in MainWindow, so the test
+    # suite keeps the plain hooks.
+    from mlgidgui.feedback_dialog import ErrorReporter
+    ErrorReporter(window).install()
     # Post-update changelog (offline) + async "newer release available"
     # check. Deferred into the event loop so it runs after the window is up
     # and never blocks show(). Not started from MainWindow.__init__ so the

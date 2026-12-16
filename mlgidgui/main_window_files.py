@@ -540,7 +540,9 @@ class FilesMixin:
                 "Save",
                 f"Overwrite the original file?\n\n{target.original_path}",
                 QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
+                # Ctrl+S was a deliberate request, so Enter confirms it.
+                # Escape still cancels.
+                QMessageBox.StandardButton.Save,
             )
             if reply != QMessageBox.StandardButton.Save:
                 return False
@@ -678,6 +680,12 @@ class FilesMixin:
             # the first ``_load_entry_into_viewer`` renders from the warm
             # handle instead of re-reading frame 0 on the GUI thread.
             session._prewarm = prewarm  # type: ignore[attr-defined]
+            if getattr(session, "temp_dir_fallback", False):
+                self.pipeline_panel.append_log(
+                    f"The temp folder chosen in Settings cannot be used; "
+                    f"the working copy of {session.display_path.name} is in "
+                    f"{session.temp_path.parent}"
+                )
             # The worker already listed the q-entries (off the GUI thread,
             # the same external-link scan that drives the bar). Stash them
             # so ``_populate_entries`` fills the combo without re-scanning
@@ -1148,6 +1156,54 @@ class FilesMixin:
         if reply == QMessageBox.StandardButton.Discard:
             return True
         return False
+
+    def _confirm_close_window(self) -> bool:
+        """Settle every file's unsaved changes before the window closes.
+
+        Files are asked about one by one, in load order. While two or
+        more are still unsaved, the question also offers to close all of
+        them without saving. Returns False if the close was cancelled or
+        a save failed.
+        """
+        unsaved = [s for s in self._sessions if s.dirty]
+        settled: list[BaseSession] = []
+        while len(unsaved) > 1:
+            target = unsaved.pop(0)
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Unsaved changes")
+            box.setText(
+                f"{target.original_path.name} has unsaved changes. "
+                f"Save before continuing?"
+            )
+            box.setInformativeText(
+                f"{len(unsaved) + 1} files have unsaved changes."
+            )
+            save = box.addButton(QMessageBox.StandardButton.Save)
+            discard = box.addButton(QMessageBox.StandardButton.Discard)
+            close_all = box.addButton(
+                "Close All Without Saving",
+                QMessageBox.ButtonRole.DestructiveRole,
+            )
+            cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(save)
+            box.setEscapeButton(cancel)
+            box.exec()
+            clicked = box.clickedButton()
+            box.deleteLater()
+            if clicked is close_all:
+                return True
+            if clicked is save:
+                if not self._save(confirm=False, session=target):
+                    return False
+            elif clicked is not discard:
+                return False
+            settled.append(target)
+        return all(
+            self._confirm_discard_changes(s)
+            for s in list(self._sessions)
+            if not any(s is done for done in settled)
+        )
 
     # -- silx tree helpers --
 

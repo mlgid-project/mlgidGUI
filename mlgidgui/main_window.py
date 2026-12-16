@@ -89,6 +89,7 @@ from silx.gui.hdf5 import Hdf5TreeModel, Hdf5TreeView
 from silx.gui.hdf5.Hdf5Node import Hdf5Node
 from silx.gui.hdf5.NexusSortFilterProxyModel import NexusSortFilterProxyModel
 
+from mlgidgui import feedback
 from mlgidgui import file_dialogs
 from mlgidgui import file_model
 from mlgidgui import frame_range
@@ -656,6 +657,13 @@ class MainWindow(
         if getattr(self, "_closed", False):
             return False
         et = ev.type()
+        # Error and warning boxes go into the next feedback report.
+        if et == QEvent.Type.Show and isinstance(obj, QMessageBox):
+            if obj.icon() in (
+                QMessageBox.Icon.Critical, QMessageBox.Icon.Warning,
+            ):
+                feedback.errors.add(f"{obj.windowTitle()}: {obj.text()}")
+            return False
         # Status-bar pipeline cell: clicking it opens the log of the run
         # it is reporting on.
         if (et == QEvent.Type.MouseButtonPress
@@ -774,11 +782,11 @@ class MainWindow(
             return
         # Each loaded file may have unsaved changes — prompt per dirty
         # session in load order so the user gets the same per-file save
-        # dialog they would on _action_close_file.
-        for s in list(self._sessions):
-            if not self._confirm_discard_changes(s):
-                event.ignore()
-                return
+        # dialog they would on _action_close_file (plus "close all" when
+        # several are unsaved).
+        if not self._confirm_close_window():
+            event.ignore()
+            return
         # Past the point of no return — mark closed so a re-entrant or
         # pytest-qt second close() short-circuits above.
         self._closed = True

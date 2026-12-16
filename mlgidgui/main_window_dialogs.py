@@ -3,6 +3,10 @@ Moved out of ``main_window`` in the 2026 source split.
 """
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
+
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -26,7 +30,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from mlgidgui import file_model, peak_lists
+from mlgidgui import file_dialogs, file_model, peak_lists
+from mlgidgui.session import TEMP_DIR_KEY
+from mlgidgui.settings_search import SettingsSearch
 from mlgidgui.widgets import skin_item_view
 
 import logging
@@ -35,11 +41,13 @@ logger = logging.getLogger(__name__)
 
 from mlgidgui.main_window_constants import (
     DEFAULT_PROFILE_MASK_NEIGHBOURS,
+    DEFAULT_SELECT_NEXT_AFTER_DELETE,
     DEFAULT_SHOW_FIT_AREA,
     DEFAULT_ZOOM_TO_SELECTED_PEAK,
     SHOW_FIT_AREA_KEY,
     ZOOM_TO_SELECTED_PEAK_KEY,
     PEAK_LINK_KEY,
+    SELECT_NEXT_AFTER_DELETE_KEY,
     PROFILE_MASK_NEIGHBOURS_KEY,
     PEAK_LINK_REVERSE_KEY,
     PLAYBACK_FRAME_MS_KEY,
@@ -140,20 +148,27 @@ def _describe(text: str) -> QLabel:
     return label
 
 
-def _option(layout: QVBoxLayout, box: QCheckBox, description: str) -> None:
+def _option(
+    layout: QVBoxLayout, box: QCheckBox, description: str,
+) -> tuple[QCheckBox, QLabel]:
+    """Add a checkbox and its description; returns both (for the search)."""
+    label = _describe(description)
     layout.addWidget(box)
-    layout.addWidget(_describe(description))
+    layout.addWidget(label)
+    return box, label
 
 
 class _SettingsDialog(QDialog):
     """Application-wide settings dialog.
 
-    Three tabs so nothing needs scrolling: **Display** (image viewer,
-    profiles, frame playback), **Peaks** (peak editing, extra peak
-    lists) and **Interface** (workflow strip). Adding a section is
-    appending another ``QGroupBox`` to the right tab's layout; each
-    option is a checkbox with a muted one-line description under it
-    (``_option``), the longer explanation staying in the tooltip.
+    Tabs by what a setting is about: **Display** (image viewer, profiles,
+    frame playback), **Peaks** (selecting and deleting, detected and
+    fitted pairs), **Peak lists**, **Files** (temporary files) and
+    **Workflow** (workflow strip). Adding a section is appending another
+    ``QGroupBox`` to the right tab's layout and registering it with the
+    search box (``settings_search``); each option is a checkbox with a
+    muted one-line description under it (``_option``), the longer
+    explanation staying in the tooltip.
 
     On accept, every changed value is written back to QSettings and
     the host MainWindow is told to re-apply (so an in-flight
@@ -168,6 +183,9 @@ class _SettingsDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setSpacing(12)
         self._tabs = QTabWidget()
+        self._search = SettingsSearch(self, self._tabs)
+        outer.addWidget(self._search.edit)
+        outer.addWidget(self._search.no_match)
         outer.addWidget(self._tabs)
 
         def _page(title: str) -> QVBoxLayout:
@@ -180,7 +198,9 @@ class _SettingsDialog(QDialog):
 
         display_page = _page("Display")
         peaks_page = _page("Peaks")
-        interface_page = _page("Interface")
+        lists_page = _page("Peak lists")
+        files_page = _page("Files")
+        workflow_page = _page("Workflow")
 
         # --- Playback section -------------------------------------------------
         playback_box = QGroupBox("Frame playback")
@@ -235,7 +255,7 @@ class _SettingsDialog(QDialog):
         playback_layout.addLayout(form)
 
         # --- Peak editing section ---------------------------------------------
-        peaks_box = QGroupBox("Peak editing")
+        peaks_box = QGroupBox("Detected and fitted peaks")
         peaks_layout = QVBoxLayout(peaks_box)
 
         peaks_hint = _describe(
@@ -265,13 +285,23 @@ class _SettingsDialog(QDialog):
             "option above, since without paired ids there is no partner "
             "to delete."
         )
+        self._chk_select_next = QCheckBox(
+            "Select the next peak after deleting one"
+        )
+        self._chk_select_next.setToolTip(
+            "On: after a delete, the peak with the next id is selected, "
+            "and the view zooms to it if zoom-to-peak is on, so you can "
+            "work through a frame with the Delete key. Off (default): "
+            "nothing is selected and the zoom and position stay exactly "
+            "as they are, so you can redraw the deleted peak."
+        )
         self._chk_peak_link.toggled.connect(self._refresh_enabled)
-        _option(
+        link_option = _option(
             peaks_layout, self._chk_peak_link,
             "Fitting a detected peak again replaces its fit instead of "
             "adding a second one.",
         )
-        _option(
+        reverse_option = _option(
             peaks_layout, self._chk_peak_link_reverse,
             "Off by default. Needs the option above.",
         )
@@ -330,6 +360,33 @@ class _SettingsDialog(QDialog):
         self._lists_empty_hint.setWordWrap(True)
         lists_layout.addWidget(self._lists_empty_hint)
 
+        # --- Working copies ---------------------------------------------------
+        temp_box = QGroupBox("Temporary files")
+        temp_layout = QVBoxLayout(temp_box)
+        hint = _describe(
+            "An opened file is copied to a temporary folder and edited "
+            "there until you save. Leave empty for the system default."
+        )
+        hint.setContentsMargins(0, 0, 0, 0)
+        temp_layout.addWidget(hint)
+        row = QHBoxLayout()
+        self._edit_temp_dir = QLineEdit()
+        self._edit_temp_dir.setPlaceholderText(
+            f"System default: {tempfile.gettempdir()}"
+        )
+        self._edit_temp_dir.setClearButtonEnabled(True)
+        self._edit_temp_dir.setToolTip(
+            "Choose another folder if the system temp folder is too small "
+            "for your files. A local disk is best; HDF5 can be slow or "
+            "fail to lock files on network drives. Applies to files opened "
+            "from now on."
+        )
+        row.addWidget(self._edit_temp_dir, 1)
+        browse = QPushButton("Browse\u2026")
+        browse.clicked.connect(self._browse_temp_dir)
+        row.addWidget(browse)
+        temp_layout.addLayout(row)
+
         # --- Workflow strip ---------------------------------------------------
         rail_box = QGroupBox("Workflow strip")
         rail_layout = QVBoxLayout(rail_box)
@@ -367,7 +424,7 @@ class _SettingsDialog(QDialog):
             "rings are not masked. The profile titles say when masking "
             "is active."
         )
-        _option(
+        mask_option = _option(
             profile_layout, self._chk_profile_mask,
             "The profiles show the selected peak and not its neighbours, "
             "as pygidfit sees it when it fits. The profile titles say when "
@@ -385,10 +442,17 @@ class _SettingsDialog(QDialog):
             "and neither are manual boxes you are still drawing. Reset "
             "zoom brings the full image back."
         )
-        _option(
-            view_layout, self._chk_zoom_peak,
+        # --- Selecting and deleting -------------------------------------------
+        select_box = QGroupBox("Selecting and deleting")
+        select_layout = QVBoxLayout(select_box)
+        zoom_option = _option(
+            select_layout, self._chk_zoom_peak,
             "Detected and fitted peaks only; rings stay where they are. "
             "Reset zoom returns to the full image.",
+        )
+        next_option = _option(
+            select_layout, self._chk_select_next,
+            "Off by default: the view stays where it is after a delete.",
         )
         self._chk_fit_area = QCheckBox(
             "Outline the area pygidFIT fits around a selected detected peak"
@@ -403,21 +467,42 @@ class _SettingsDialog(QDialog):
             "can land outside its detected box. Fitted, matched and "
             "manual selections do not show it."
         )
-        _option(
+        area_option = _option(
             view_layout, self._chk_fit_area,
             "A dashed red box, larger than the drawn one: the area that is "
             "actually fitted. Detected peaks only.",
         )
 
         # --- Lay the sections out on their tabs --------------------------------
-        for box in (view_box, profile_box, playback_box):
-            display_page.addWidget(box)
-        display_page.addStretch(1)
-        for box in (peaks_box, lists_box):
-            peaks_page.addWidget(box)
-        peaks_page.addStretch(1)
-        interface_page.addWidget(rail_box)
-        interface_page.addStretch(1)
+        self._files_page_index = self._tabs.indexOf(files_page.parentWidget())
+        for layout, boxes in (
+            (display_page, (view_box, profile_box, playback_box)),
+            (peaks_page, (select_box, peaks_box)),
+            (lists_page, (lists_box,)),
+            (files_page, (temp_box,)),
+            (workflow_page, (rail_box,)),
+        ):
+            for box in boxes:
+                layout.addWidget(box)
+            layout.addStretch(1)
+
+        # One entry per option that the search box can show or hide.
+        for layout, box, widgets, keywords in (
+            (display_page, view_box, area_option, "overlay dashed box"),
+            (display_page, profile_box, mask_option, "radial angular"),
+            (display_page, playback_box, (), "speed play animation"),
+            (peaks_page, select_box, zoom_option, "view jump"),
+            (peaks_page, select_box, next_option, "remove jump view"),
+            (peaks_page, peaks_box, link_option, "fit detection pair link"),
+            (peaks_page, peaks_box, reverse_option, "remove link"),
+            (lists_page, lists_box, (), "dataset layer custom table"),
+            (files_page, temp_box, (),
+             "tmp temp folder directory disk space working copy"),
+            (workflow_page, rail_box, (), "pipeline stage button"),
+        ):
+            self._search.add(
+                layout.parentWidget(), box, *widgets, keywords=keywords,
+            )
 
         # --- Buttons + outer wiring -------------------------------------------
         btns = QDialogButtonBox(
@@ -465,6 +550,14 @@ class _SettingsDialog(QDialog):
         # dialog reflects what is stored, and let the enabled-state
         # carry the dependency.
         self._chk_peak_link.setChecked(link_enabled())
+        self._edit_temp_dir.setText(
+            str(QSettings().value(TEMP_DIR_KEY, "") or "")
+        )
+        self._chk_select_next.setChecked(
+            read_bool(
+                SELECT_NEXT_AFTER_DELETE_KEY, DEFAULT_SELECT_NEXT_AFTER_DELETE,
+            )
+        )
         self._chk_peak_link_reverse.setChecked(
             read_bool(PEAK_LINK_REVERSE_KEY, False)
         )
@@ -786,6 +879,33 @@ class _SettingsDialog(QDialog):
             self._chk_peak_link.isChecked()
         )
 
+    def _browse_temp_dir(self) -> None:
+        path = file_dialogs.existing_directory(self, "Folder for temporary files")
+        if path:
+            self._edit_temp_dir.setText(path)
+
+    def _temp_dir_problem(self) -> str:
+        """Why the typed temp folder cannot be used, or "" if it can."""
+        text = self._edit_temp_dir.text().strip()
+        if not text:
+            return ""
+        path = Path(text).expanduser()
+        if not path.is_absolute() or not path.is_dir():
+            return f"{text} is not an existing folder (give the full path)."
+        if not os.access(path, os.W_OK | os.X_OK):
+            return f"You cannot write to {text}."
+        return ""
+
+    def accept(self) -> None:  # type: ignore[override]
+        problem = self._temp_dir_problem()
+        if problem:
+            # Bring the field into view, also past an active search.
+            self._search.edit.clear()
+            self._tabs.setCurrentIndex(self._files_page_index)
+            QMessageBox.warning(self, "Temporary files", problem)
+            return
+        super().accept()
+
     def save_to_qsettings(self) -> None:
         """Write the dialog's current values to QSettings.
 
@@ -803,6 +923,15 @@ class _SettingsDialog(QDialog):
         )
         peak_lists.save_specs(self.peak_list_specs())
         settings.setValue(PEAK_LINK_KEY, bool(self._chk_peak_link.isChecked()))
+        temp_dir = self._edit_temp_dir.text().strip()
+        if temp_dir:
+            settings.setValue(TEMP_DIR_KEY, temp_dir)
+        else:
+            settings.remove(TEMP_DIR_KEY)
+        settings.setValue(
+            SELECT_NEXT_AFTER_DELETE_KEY,
+            bool(self._chk_select_next.isChecked()),
+        )
         settings.setValue(
             PEAK_LINK_REVERSE_KEY,
             bool(self._chk_peak_link_reverse.isChecked()),
